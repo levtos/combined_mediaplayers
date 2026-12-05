@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.1 (2026-12-05)
+
+- Apple-TV-Cover mit fehlendem oder generischem MIME-Typ erscheinen in beiden CMP-Ausgaben, wenn die Quellbytes ein vollständig lesbares JPEG, PNG oder WebP enthalten.
+- Bei einem Folgenwechsel mit gleicher Bild-URL kann CMP das alte Cover weder aus dem Cache übernehmen noch nachträglich ausliefern.
+- Die Diagnose zeigt den nativen Abruf und den HTTP-Fallback getrennt an, einschließlich MIME-Typ und HTTP-Status.
+
 ## 1.12.0 (2026-11-11)
 
 - Fall back from validated source cover art to a local app icon, then the existing cover behavior. Keep the dedicated main-cover entity's last good source cover ahead of icons; never persist icons in the real-cover cache.

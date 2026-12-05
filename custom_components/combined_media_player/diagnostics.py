@@ -37,13 +37,34 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
     selection = runtime.selection
     fetch_status = hass.data[DOMAIN].get("image_fetch_status", {})
 
-    def last_fetch(source):
-        status = fetch_status.get(source)
+    def safe_fetch(status):
         return (
-            {key: status.get(key) for key in ("status", "reason", "route", "at")}
+            {
+                key: status[key]
+                for key in (
+                    "status",
+                    "reason",
+                    "route",
+                    "at",
+                    "mime",
+                    "base",
+                    "http_status",
+                    "redirects",
+                )
+                if key in status
+            }
             if status
             else None
         )
+
+    def last_fetch(source):
+        return safe_fetch(fetch_status.get(source, {}).get("last"))
+
+    def fetches_by_route(source):
+        return {
+            route: safe_fetch(status)
+            for route, status in fetch_status.get(source, {}).get("by_route", {}).items()
+        }
 
     def state_info(entity_id):
         state = hass.states.get(entity_id) if entity_id else None
@@ -143,7 +164,9 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
                 "source_state": state_info(source),
                 "control_state": state_info(control),
                 "last_fetch": last_fetch(source),
+                "fetches_by_route": fetches_by_route(source),
                 "control_last_fetch": last_fetch(control),
+                "control_fetches_by_route": fetches_by_route(control),
                 "display_seconds": _duration(
                     next(
                         slot

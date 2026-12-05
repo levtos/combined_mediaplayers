@@ -5,6 +5,34 @@ from io import BytesIO
 import warnings
 
 
+def cover_content_key(state):
+    """Identify the source and media independently of its artwork URL."""
+    if state is None:
+        return None
+    return (
+        state.entity_id,
+        *(
+            state.attributes.get(key)
+            for key in ("media_content_id", "media_title", "app_name", "app_id")
+        ),
+    )
+
+
+def apple_tv_artwork_type(data: bytes | None, content_type: str | None) -> str | None:
+    """Identify common Apple TV artwork formats when the provider omits its type."""
+    if not data or (
+        content_type and content_type.lower().strip() != "application/octet-stream"
+    ):
+        return content_type
+    from PIL import Image
+
+    try:
+        with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+            return Image.MIME[image.format]
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return content_type
+
+
 def image_error(data: bytes, content_type: str | None) -> str | None:
     """Return only a safe reason class; run Pillow work in an executor."""
     if not data:
@@ -49,6 +77,8 @@ async def fetch_validated_image(cache, key, fetchers, executor, is_current, repo
             return image if is_current() else None
         await cache.discard(key)
     for route, fetch in fetchers:
+        if not is_current():
+            return None
         image = await fetch()
         if image is None:
             continue

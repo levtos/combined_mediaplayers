@@ -28,6 +28,7 @@ from .const import (
     tracked_entities,
 )
 from .image import async_fetch_source_image
+from .image_validation import cover_content_key
 from .app_icons import presentation_title
 from .resolver import Resolution, is_radio
 from .rotation import other_sources_line
@@ -311,11 +312,8 @@ class CombinedMediaPlayer(MediaPlayerEntity):
         def fingerprint(state):
             return (
                 [
-                    state.entity_id,
+                    cover_content_key(state),
                     state.attributes.get("entity_picture"),
-                    state.attributes.get("media_title"),
-                    state.attributes.get("app_name"),
-                    state.attributes.get("app_id"),
                 ]
                 if state
                 else None
@@ -328,6 +326,7 @@ class CombinedMediaPlayer(MediaPlayerEntity):
             [
                 fingerprint(shown),
                 fingerprint(active),
+                self._resolve().display_source,
                 [icon.fingerprint if icon else None for icon in icons],
             ]
         )
