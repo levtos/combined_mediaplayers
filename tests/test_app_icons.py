@@ -266,7 +266,7 @@ def artwork_fetch(presentation, monkeypatch):
     native = AsyncMock(return_value=(png("red"), None))
     # HA 2026.12's typed component key is a str subclass at runtime.
     media_players = type("HassKey", (str,), {})("media_player")
-    hass.data["media_player"] = SimpleNamespace(
+    hass.data[media_players] = SimpleNamespace(
         get_entity={source.entity_id: SimpleNamespace(async_get_media_image=native)}.get
     )
     platform = SimpleNamespace(platform="apple_tv")
@@ -291,7 +291,6 @@ def artwork_fetch(presentation, monkeypatch):
     transport = load(
         "image",
         aiohttp=SimpleNamespace(ClientTimeout=SimpleNamespace),
-        MEDIA_PLAYERS=media_players,
         HomeAssistant=object,
         ConfigEntry=object,
         State=object,

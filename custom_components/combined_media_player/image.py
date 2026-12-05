@@ -14,7 +14,6 @@ from typing import Any
 
 import aiohttp
 from homeassistant.components.image import ImageEntity
-from homeassistant.components.media_player.const import DATA_COMPONENT as MEDIA_PLAYERS
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_PICTURE, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, State, callback
@@ -463,7 +462,8 @@ async def _validated_result(hass, source, route, image, apple_tv_proxy, **detail
 async def _async_entity_image(
     hass: HomeAssistant, source: str, apple_tv_proxy: bool
 ) -> tuple[bytes, str] | None:
-    component = hass.data.get(MEDIA_PLAYERS)
+    # HA's typed DATA_COMPONENT key compares equal to the original domain key.
+    component = hass.data.get("media_player")
     entity = (
         component.get_entity(source)
         if component is not None and hasattr(component, "get_entity")
