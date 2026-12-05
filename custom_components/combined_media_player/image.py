@@ -19,6 +19,7 @@ from homeassistant.const import ATTR_ENTITY_PICTURE, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 from homeassistant.helpers.event import (
     async_track_time_interval,
 )
@@ -26,12 +27,35 @@ from homeassistant.helpers.network import get_url as ha_get_url
 from homeassistant.util import dt as dt_util, slugify
 
 from .const import DOMAIN
-from .image_validation import audit_cached_images, fetch_validated_image, image_error
+from .image_validation import (
+    apple_tv_artwork_type,
+    audit_cached_images,
+    cover_content_key,
+    fetch_validated_image,
+    image_error,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-_FINGERPRINT_ATTR = ATTR_ENTITY_PICTURE
+_ENTITY_FETCH_TIMEOUT = 4
 _FETCH_TIMEOUT = aiohttp.ClientTimeout(total=5)
+_DIAGNOSTIC_MIME_TYPES = {
+    "application/json",
+    "application/octet-stream",
+    "application/xml",
+    "image/avif",
+    "image/bmp",
+    "image/gif",
+    "image/heic",
+    "image/jpeg",
+    "image/png",
+    "image/svg+xml",
+    "image/tiff",
+    "image/webp",
+    "text/html",
+    "text/plain",
+    "text/xml",
+}
 
 # Cache settings
 _CACHE_TTL_SECONDS: float = 14 * 24 * 3600  # 14 days
@@ -124,10 +148,8 @@ class _CoverCache:
     entity benefit from the same cached image.
 
     Cache key strategy:
-    - Absolute entity_picture URLs (e.g. CDN links): stored on disk AND
-      in memory – survive HA restarts.
-    - Session-scoped URLs (entity_picture with HA auth token): in-memory only –
-      the token changes on restart so disk persistence would be useless.
+    - Absolute artwork URLs without a query (e.g. CDN links): disk and memory.
+    - Relative paths, proxy paths and URLs with query data: memory only.
     """
 
     def __init__(self, hass: HomeAssistant) -> None:
@@ -213,8 +235,13 @@ class _CoverCache:
 
     @staticmethod
     def _is_stable(key: str) -> bool:
-        """Return True if the key is an absolute CDN/server URL (disk-cacheable)."""
-        return key.startswith(("http://", "https://"))
+        """Persist only absolute artwork paths without query or proxy credentials."""
+        picture = key.partition("\n")[0]
+        return (
+            picture.startswith(("http://", "https://"))
+            and "?" not in picture
+            and "/api/media_player_proxy/" not in picture
+        )
 
     # ------------------------------------------------------------------
     # Public API
@@ -354,14 +381,13 @@ class _CoverCache:
                 pass
 
 
-def _image_cache_key(state: State, entity_id: str) -> str | None:
-    """Persist absolute entity_picture URLs; keep relative paths in memory."""
+def _image_cache_key(state: State) -> str | None:
+    """Scope artwork even when a provider reuses a URL across titles."""
     picture = state.attributes.get(ATTR_ENTITY_PICTURE)
-    if not picture:
+    if not isinstance(picture, str) or not picture:
         return None
-    if picture.startswith(("http://", "https://")):
-        return picture
-    return f"{entity_id}:{picture}"
+    content = json.dumps(cover_content_key(state))
+    return f"{picture}\n{content}"
 
 
 async def async_get_cover_cache(hass: HomeAssistant) -> _CoverCache:
@@ -396,27 +422,47 @@ def async_prepare_cover_cache(hass: HomeAssistant) -> None:
 
 
 def _record_fetch_status(
-    hass: HomeAssistant, source: str, route: str, reason: str | None
+    hass: HomeAssistant, source: str, route: str, reason: str | None, **details
 ) -> None:
-    hass.data.setdefault(DOMAIN, {}).setdefault("image_fetch_status", {})[source] = {
+    status = {
         "status": "ok" if reason is None else "failed",
         "reason": reason,
         "route": route,
         "at": dt_util.utcnow().isoformat(),
+        **details,
     }
+    fetches = hass.data.setdefault(DOMAIN, {}).setdefault("image_fetch_status", {})
+    source_fetches = fetches.setdefault(source, {"by_route": {}})
+    source_fetches["last"] = source_fetches["by_route"][route] = status
     if reason is not None:
         _LOGGER.debug("%s: %s image fetch failed (%s)", source, route, reason)
 
 
-async def _validated_result(hass, source, route, image):
-    reason = await hass.async_add_executor_job(image_error, *image)
-    _record_fetch_status(hass, source, route, reason)
-    return image if reason is None else None
+def _diagnostic_mime(content_type: str | None) -> str | None:
+    # Export known media types only. Header parameters or vendor-supplied values
+    # are not safe diagnostics fields.
+    if not content_type:
+        return None
+    mime = content_type.partition(";")[0].strip().lower()
+    return mime if mime in _DIAGNOSTIC_MIME_TYPES else "other"
+
+
+async def _validated_result(hass, source, route, image, apple_tv_proxy, **details):
+    data, content_type = image
+    details.setdefault("mime", _diagnostic_mime(content_type))
+    if apple_tv_proxy:
+        content_type = await hass.async_add_executor_job(
+            apple_tv_artwork_type, data, content_type
+        )
+    reason = await hass.async_add_executor_job(image_error, data, content_type)
+    _record_fetch_status(hass, source, route, reason, **details)
+    return (data, content_type) if reason is None else None
 
 
 async def _async_entity_image(
-    hass: HomeAssistant, source: str
+    hass: HomeAssistant, source: str, apple_tv_proxy: bool
 ) -> tuple[bytes, str] | None:
+    # HA's typed DATA_COMPONENT key compares equal to the original domain key.
     component = hass.data.get("media_player")
     entity = (
         component.get_entity(source)
@@ -425,42 +471,60 @@ async def _async_entity_image(
     )
     if entity is not None and hasattr(entity, "async_get_media_image"):
         try:
-            data, content_type = await entity.async_get_media_image()
-            return await _validated_result(hass, source, "entity", (data, content_type))
+            async with asyncio.timeout(_ENTITY_FETCH_TIMEOUT):
+                image = await entity.async_get_media_image()
+            return await _validated_result(hass, source, "entity", image, apple_tv_proxy)
         except Exception as error:
             # Never log an exception string: provider errors may contain token URLs.
             _record_fetch_status(hass, source, "entity", type(error).__name__)
             return None
-    _record_fetch_status(hass, source, "entity", "no_image")
+    _record_fetch_status(hass, source, "entity", "entity_unavailable")
     return None
 
 
 async def _async_fetch_url(
-    hass: HomeAssistant, url: str, source: str
+    hass: HomeAssistant, url: str, source: str, apple_tv_proxy: bool
 ) -> tuple[bytes, str] | None:
-    if url.startswith("/"):
-        base = None
-        for kw in (
-            {"allow_ip": True, "prefer_external": False},
-            {"allow_ip": True, "prefer_external": True},
+    relative = url.startswith("/") and not url.startswith("//")
+    base_kind = "absolute"
+    if relative:
+        for base_kind, options in (
+            ("internal", {"allow_external": False, "allow_cloud": False}),
+            ("external", {"allow_internal": False, "prefer_external": True}),
         ):
             try:
-                base = ha_get_url(hass, **kw)
+                base = ha_get_url(hass, allow_ip=True, **options)
                 break
             except Exception:
                 pass
-        url = f"{base or 'http://127.0.0.1:8123'}{url}"
+        else:
+            base, base_kind = "http://127.0.0.1:8123", "loopback"
+        url = f"{base.rstrip('/')}{url}"
+    elif not url.startswith(("http://", "https://")):
+        _record_fetch_status(hass, source, "url", "unsupported_url")
+        return None
+    details = {"base": base_kind}
     try:
         async with async_get_clientsession(hass).get(
-            url, timeout=_FETCH_TIMEOUT
+            url, timeout=_FETCH_TIMEOUT, allow_redirects=not relative
         ) as response:
+            details.update(
+                http_status=response.status,
+                redirects=len(response.history),
+                mime=_diagnostic_mime(response.content_type),
+            )
             if response.status == 200:
                 return await _validated_result(
-                    hass, source, "url", (await response.read(), response.content_type)
+                    hass,
+                    source,
+                    "url",
+                    (await response.read(), response.content_type),
+                    apple_tv_proxy,
+                    **details,
                 )
-            _record_fetch_status(hass, source, "url", f"HTTP {response.status}")
+            _record_fetch_status(hass, source, "url", "http_status", **details)
     except Exception as error:
-        _record_fetch_status(hass, source, "url", type(error).__name__)
+        _record_fetch_status(hass, source, "url", type(error).__name__, **details)
     return None
 
 
@@ -471,19 +535,34 @@ async def async_fetch_source_image(
 ) -> tuple[bytes, str] | None:
     """Shared cache/entity/URL fetch for main and secondary images."""
     cache = await async_get_cover_cache(hass)
-    key = _image_cache_key(state, state.entity_id)
-    fetchers = [("entity", lambda: _async_entity_image(hass, state.entity_id))]
-    if url := state.attributes.get(ATTR_ENTITY_PICTURE):
-        fetchers.append(("url", lambda: _async_fetch_url(hass, url, state.entity_id)))
+    key = _image_cache_key(state)
+    source = state.entity_id
+    url = state.attributes.get(ATTR_ENTITY_PICTURE)
+    apple_tv_proxy = False
+    if (
+        isinstance(url, str)
+        and url.partition("?")[0] == f"/api/media_player_proxy/{source}"
+    ):
+        entry = async_get_entity_registry(hass).async_get(source)
+        apple_tv_proxy = entry is not None and entry.platform == "apple_tv"
+
+    def report(route, reason):
+        # Network routes report their own transport and validation details.
+        if route == "cache" or reason is not None:
+            _record_fetch_status(hass, source, route, reason)
+
+    fetchers = [("entity", lambda: _async_entity_image(hass, source, apple_tv_proxy))]
+    if isinstance(url, str) and url:
+        fetchers.append(
+            ("url", lambda: _async_fetch_url(hass, url, source, apple_tv_proxy))
+        )
     return await fetch_validated_image(
         cache,
         key,
         fetchers,
         hass.async_add_executor_job,
         is_current,
-        lambda route, reason: _record_fetch_status(
-            hass, state.entity_id, route, reason
-        ),
+        report,
     )
 
 
@@ -522,7 +601,7 @@ class CombinedCoverImage(ImageEntity):
         )
         self._unsub: Any = None
         self._last_image: bytes | None = None
-        self._last_source: str | None = None
+        self._last_content: tuple | None = None
         self._cached_fingerprint: str | None = None
         self._last_placeholder = False
 
@@ -537,34 +616,33 @@ class CombinedCoverImage(ImageEntity):
     def _runtime(self):
         return self.hass.data[DOMAIN][self._entry.entry_id]
 
-    def _image_fingerprint(self) -> str | None:
+    def _request_fingerprint(self) -> str | None:
         active = self._active_state()
         if active is None:
             return None
         icon = self._runtime.icon_for(active)
         return json.dumps(
             [
-                active.entity_id,
-                active.attributes.get(_FINGERPRINT_ATTR),
-                active.attributes.get("media_title"),
-                active.attributes.get("app_name"),
-                active.attributes.get("app_id"),
+                cover_content_key(active),
+                active.attributes.get(ATTR_ENTITY_PICTURE),
+                self._runtime.selection.display_source,
                 icon.fingerprint if icon else None,
-                self._runtime.cover_attributes_for(active),
             ]
         )
 
     def _refresh_image_url(self) -> None:
         """Invalidate on every winner transition, including loss of its picture."""
         active = self._active_state()
-        source = active.entity_id if active else None
+        content = cover_content_key(active)
         placeholder = self._runtime.selection.display_source is None
-        if source != self._last_source or placeholder != self._last_placeholder:
-            self._last_source = source
+        if content != self._last_content or placeholder != self._last_placeholder:
+            self._last_content = content
             self._last_placeholder = placeholder
             self._last_image = None
             self._attr_content_type = None
-        fingerprint = self._image_fingerprint()
+        fingerprint = json.dumps(
+            [self._request_fingerprint(), self._runtime.cover_attributes_for(active)]
+        )
         if fingerprint != self._cached_fingerprint:
             self._cached_fingerprint = fingerprint
             self._attr_image_last_updated = dt_util.utcnow()
@@ -576,7 +654,7 @@ class CombinedCoverImage(ImageEntity):
         active = self._active_state()
         if active is None:
             return None
-        fingerprint = self._image_fingerprint()
+        fingerprint = self._request_fingerprint()
         try:
             image = (
                 None
@@ -584,14 +662,14 @@ class CombinedCoverImage(ImageEntity):
                 else await async_fetch_source_image(
                     self.hass,
                     active,
-                    lambda: self._image_fingerprint() == fingerprint,
+                    lambda: self._request_fingerprint() == fingerprint,
                 )
             )
         except Exception:
             image = None
         # A source/title can change while cache, entity or HTTP I/O is awaited.
         # Never publish an in-flight response for the previous winner.
-        if self._image_fingerprint() != fingerprint:
+        if self._request_fingerprint() != fingerprint:
             self._refresh_image_url()
             return None
         if image is not None:

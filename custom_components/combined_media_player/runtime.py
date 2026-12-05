@@ -27,6 +27,7 @@ from .const import (
     tracked_entities,
 )
 from .app_icons import AppIconCache, app_icon_slug, placeholder_state
+from .image_validation import cover_content_key
 from .resolver import Resolution, priority_slots, resolve_with_hold
 from .rotation import (
     Rotation,
@@ -203,11 +204,8 @@ class EntryRuntime:
         if state is None:
             return None
         return (
-            state.entity_id,
-            *(
-                state.attributes.get(key)
-                for key in ("entity_picture", "media_title", "app_name", "app_id")
-            ),
+            state.attributes.get("entity_picture"),
+            cover_content_key(state),
         )
 
     def record_cover(self, state, origin, slug=None):
