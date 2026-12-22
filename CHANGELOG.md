@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.0 (2026-12-22)
+
+- Neu je Quelle: **Bereinigte Quelle (optional)**. Trägst du beim Apple TV die Apple-TV-Entität aus Title Resolver ab 0.6.2 ein, zeigt CMP im Menü oder nach dem Verlassen einer App keinen alten Titel und kein altes Cover mehr.
+- Status, Titel, Serie, Staffel, Folge, App und Dauer kommen dann aus der bereinigten Quelle. Steuerung, Lautstärke und Bild kommen weiter vom Original.
+- Gehört das Bild des Originals nicht zur laufenden App, zeigt CMP das letzte passende Cover, sonst das App-Symbol, sonst kein Cover.
+- Für alle Quellen prüft CMP das Cover drei Sekunden nach einem Titelwechsel einmal nach. Liefert das Gerät dann ein anderes Bild, ersetzt es das alte, auch im Cache.
+- Die Diagnose zeigt je Quelle, ob die bereinigte Quelle genutzt wird und warum ein Bild abgelehnt wurde.
+- Bestehende Einrichtungen laufen ohne Änderung weiter.
+
 ## 1.12.1 (2026-12-05)
 
 - Apple-TV-Cover mit fehlendem oder generischem MIME-Typ erscheinen in beiden CMP-Ausgaben, wenn die Quellbytes ein vollständig lesbares JPEG, PNG oder WebP enthalten.

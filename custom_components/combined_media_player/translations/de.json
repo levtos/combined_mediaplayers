@@ -24,9 +24,10 @@
       },
       "controls": {
         "title": "Einstellungen je Quelle",
-        "description": "Jedes Feld nennt die zugehörige Quelle mit Name und Entity-ID. Steuerung über: leer = Quelle selbst. Anzeigedauer: 5–600 Sekunden, leer = globales Wechselintervall. Beide Werte wandern beim Umsortieren mit der Quelle.\n\nQuellen in Prioritätsreihenfolge:\n{sources}",
+        "description": "Jedes Feld nennt die zugehörige Quelle mit Name und Entity-ID. Steuerung über: leer = Quelle selbst. Bereinigte Quelle: ein Player, der dasselbe Gerät ohne falsche Titel meldet, zum Beispiel aus Title Resolver. Er liefert Status, Titel und App, leer = aus. Anzeigedauer: 5–600 Sekunden, leer = globales Wechselintervall. Alle Werte wandern beim Umsortieren mit der Quelle.\n\nQuellen in Prioritätsreihenfolge:\n{sources}",
         "data": {
           "control": "Steuerung über (optional)",
+          "clean_source": "Bereinigte Quelle (optional)",
           "display_seconds": "Anzeigedauer (Sekunden)"
         }
       }
@@ -64,9 +65,10 @@
       },
       "controls": {
         "title": "Einstellungen je Quelle",
-        "description": "Jedes Feld nennt die zugehörige Quelle mit Name und Entity-ID. Steuerung über: leer = Quelle selbst. Anzeigedauer: 5–600 Sekunden, leer = globales Wechselintervall. Beide Werte wandern beim Umsortieren mit der Quelle.\n\nQuellen in Prioritätsreihenfolge:\n{sources}",
+        "description": "Jedes Feld nennt die zugehörige Quelle mit Name und Entity-ID. Steuerung über: leer = Quelle selbst. Bereinigte Quelle: ein Player, der dasselbe Gerät ohne falsche Titel meldet, zum Beispiel aus Title Resolver. Er liefert Status, Titel und App, leer = aus. Anzeigedauer: 5–600 Sekunden, leer = globales Wechselintervall. Alle Werte wandern beim Umsortieren mit der Quelle.\n\nQuellen in Prioritätsreihenfolge:\n{sources}",
         "data": {
           "control": "Steuerung über (optional)",
+          "clean_source": "Bereinigte Quelle (optional)",
           "display_seconds": "Anzeigedauer (Sekunden)"
         }
       }
@@ -97,7 +99,7 @@
   "issues": {
     "missing_entities": {
       "title": "Konfigurierte Medienentität fehlt",
-      "description": "Diese Quellen oder Steuerziele fehlen sowohl im aktuellen Zustand als auch in der Entitätsregistrierung: {entities}. Prüfe die Slots in den Integrationseinstellungen oder stelle die fehlende Integration wieder her. Der Hinweis verschwindet automatisch, sobald die Entitäten wieder vorhanden sind. Die Prüfung beginnt erst zwei Minuten nach dem vollständigen Home-Assistant-Start."
+      "description": "Diese Quellen, Steuerziele oder bereinigten Quellen fehlen sowohl im aktuellen Zustand als auch in der Entitätsregistrierung: {entities}. Prüfe die Slots in den Integrationseinstellungen oder stelle die fehlende Integration wieder her. Der Hinweis verschwindet automatisch, sobald die Entitäten wieder vorhanden sind. Die Prüfung beginnt erst zwei Minuten nach dem vollständigen Home-Assistant-Start."
     }
   }
 }

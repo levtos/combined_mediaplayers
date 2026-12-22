@@ -16,6 +16,7 @@ def make_slots(
     sources: Sequence[str],
     controls: Mapping[str, str | None],
     durations: Mapping[str, float | None] | None = None,
+    clean_sources: Mapping[str, str | None] | None = None,
 ) -> list[dict]:
     """Keep source order and attach settings by identity, never by position."""
     return [
@@ -25,6 +26,11 @@ def make_slots(
             **(
                 {"display_seconds": durations[source]}
                 if durations and durations.get(source) is not None
+                else {}
+            ),
+            **(
+                {"clean_source": clean}
+                if (clean := (clean_sources or {}).get(source)) and clean != source
                 else {}
             ),
         }

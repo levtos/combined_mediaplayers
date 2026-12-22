@@ -217,6 +217,9 @@ def presentation(monkeypatch, tmp_path):
     runtime.hold_active = False
     runtime.slot_settings = []
     runtime.next_switch_at = None
+    runtime.clean_sources = {}
+    runtime.cover_rejections = {}
+    runtime._cover_revisions = {}
     runtime._icon_lock = asyncio.Lock()
     runtime._icon_cache = icons.AppIconCache()
     states = {"tv": current}

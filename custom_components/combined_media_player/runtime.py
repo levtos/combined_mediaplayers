@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 import asyncio
 import time
@@ -27,8 +28,16 @@ from .const import (
     tracked_entities,
 )
 from .app_icons import AppIconCache, app_icon_slug, placeholder_state
+from .image import async_recheck_source_image
 from .image_validation import cover_content_key
-from .resolver import Resolution, priority_slots, resolve_with_hold
+from .resolver import (
+    ACTIVE_STATES,
+    CleanView,
+    Resolution,
+    clean_view,
+    priority_slots,
+    resolve_with_hold,
+)
 from .rotation import (
     Rotation,
     TitleSwitch,
@@ -38,6 +47,9 @@ from .rotation import (
     title_switch_after_change,
     shown_source_state,
 )
+
+# A device may still serve the previous picture right after a title change.
+COVER_RECHECK_SECONDS = 3
 
 
 class EntryRuntime:
@@ -53,6 +65,17 @@ class EntryRuntime:
         self._cover_origins = {}
         self.slots = slots_from_entry(entry)
         self.slot_settings = slot_settings_from_entry(entry)
+        self.clean_sources = {
+            slot["source"]: clean
+            for slot in self.slot_settings
+            if (clean := slot.get("clean_source")) and clean != slot["source"]
+        }
+        self._matched_pictures: dict[str, tuple] = {}
+        self.cover_rejections: dict[str, dict] = {}
+        self._cover_contents: dict[str, tuple] = {}
+        self._cover_revisions: dict[str, int] = {}
+        self._recheck_cancels: dict[str, Callable[[], None]] = {}
+        self._recheck_tasks: dict[str, asyncio.Task] = {}
         self.rotation = Rotation()
         self._titles: dict = {}
         self._title_switch = TitleSwitch()
@@ -83,7 +106,7 @@ class EntryRuntime:
 
     @callback
     def start(self) -> None:
-        entities = tracked_entities(self.slots)
+        entities = self._configured_entities()
         if entities:
             self._unsubs.append(
                 async_track_state_change_event(self.hass, entities, self._changed)
@@ -106,12 +129,54 @@ class EntryRuntime:
         self.override = source if source in {sid for sid, _ in self.slots} else None
         self.refresh()
 
+    def _configured_entities(self) -> list[str]:
+        return list(
+            dict.fromkeys(
+                [*tracked_entities(self.slots), *self.clean_sources.values()]
+            )
+        )
+
+    def state_for(self, source: str):
+        """Return what a slot really plays; its clean source wins if available."""
+        original = self.hass.states.get(source)
+        if (clean := self.clean_sources.get(source)) is None:
+            return original
+        reported = self.hass.states.get(clean)
+        view = clean_view(source, original, reported)
+        content, picture = self._matched_pictures.get(source, (None, None))
+        if (
+            isinstance(view, CleanView)
+            and view.cover_rejected
+            and content == cover_content_key(view)
+        ):
+            return clean_view(source, original, reported, picture)
+        return view
+
+    def _note_picture(self, source: str) -> None:
+        """Remember the last matching picture and why a foreign one was refused."""
+        view = self.state_for(source)
+        if not isinstance(view, CleanView):
+            return
+        if view.cover_rejected is None:
+            if picture := view.attributes.get("entity_picture"):
+                self._matched_pictures[source] = (cover_content_key(view), picture)
+        elif view.state in ACTIVE_STATES and (
+            self.cover_rejections.get(source, {}).get("reason") != view.cover_rejected
+        ):
+            self.cover_rejections[source] = {
+                "reason": view.cover_rejected,
+                "at": dt_util.utcnow().isoformat(),
+            }
+
     @callback
     def refresh(self, _now=None) -> None:
+        for source in self.clean_sources:
+            self._note_picture(source)
+        entities = tracked_entities(self.slots)
         states = {
             sid: state
-            for sid in tracked_entities(self.slots)
-            if (state := self.hass.states.get(sid)) is not None
+            for sid in entities
+            if (state := self.state_for(sid)) is not None
         }
         result = resolve_with_hold(
             priority_slots(self.slots, self.override),
@@ -123,10 +188,22 @@ class EntryRuntime:
             previous_attributes=self.display_state.attributes
             if self.display_state
             else None,
+            control_states={
+                sid: state
+                for sid in entities
+                if (state := self.hass.states.get(sid)) is not None
+            },
         )
         self.selection, self.failed_at, self.hold_active = result
         if not self.hold_active:
             self.display_state = states.get(self.selection.display_source)
+        elif (
+            isinstance(self.display_state, CleanView)
+            and self.display_state.cover_rejected is None
+        ):
+            # The held slot no longer plays this, so the original's picture is
+            # not its own anymore; only the cached cover may still be shown.
+            self.display_state = self.display_state._replace(cover_rejected="held")
         if self._hold_cancel:
             self._hold_cancel()
             self._hold_cancel = None
@@ -136,6 +213,7 @@ class EntryRuntime:
                 self.hass, max(0, remaining), self._hold_expired
             )
         self._refresh_rotation(states)
+        self._schedule_rechecks(states)
         if self.show_app_icon_fallback and (
             self._icon_task is None or self._icon_task.done()
         ):
@@ -153,7 +231,7 @@ class EntryRuntime:
             {
                 sid: state
                 for sid, _ in self.slots
-                if (state := self.hass.states.get(sid)) is not None
+                if (state := self.state_for(sid)) is not None
             },
             self.show_app_icon_fallback,
         )
@@ -165,7 +243,7 @@ class EntryRuntime:
             source,
             self.selection.display_source,
             self.main_presentation_state,
-            {source: self.hass.states.get(source)} if source else {},
+            {source: self.state_for(source)} if source else {},
         )
 
     def icon_for(self, state):
@@ -234,6 +312,68 @@ class EntryRuntime:
     @property
     def cover_attributes(self):
         return self.cover_attributes_for(self.shown_presentation_state)
+
+    def cover_revision(self, state) -> int:
+        """Change only when a recheck replaced the cover of unchanged media."""
+        return self._cover_revisions.get(state.entity_id, 0) if state else 0
+
+    @callback
+    def _schedule_rechecks(self, states) -> None:
+        """Plan one later look at the cover per media change of a playing slot."""
+        for source, _ in self.slots:
+            if (state := states.get(source)) is None:
+                continue
+            content = cover_content_key(state)
+            previous = self._cover_contents.get(source)
+            self._cover_contents[source] = content
+            if previous in (None, content):
+                continue
+            if cancel := self._recheck_cancels.pop(source, None):
+                cancel()
+            if state.state in ACTIVE_STATES:
+                self._recheck_cancels[source] = async_call_later(
+                    self.hass,
+                    COVER_RECHECK_SECONDS,
+                    partial(self._recheck_due, source),
+                )
+
+    @callback
+    def _recheck_due(self, source, _now) -> None:
+        self._recheck_cancels.pop(source, None)
+        if task := self._recheck_tasks.pop(source, None):
+            task.cancel()
+        self._recheck_tasks[source] = self.hass.async_create_background_task(
+            self._async_recheck_cover(source), "CMP cover recheck"
+        )
+
+    async def _async_recheck_cover(self, source) -> None:
+        """Replace a cover the device had not updated yet; never repeat this."""
+        state = self.state_for(source)
+        key = self._cover_key(state)
+
+        def is_current():
+            current = self.state_for(source)
+            return (
+                current is not None
+                and current.state in ACTIVE_STATES
+                and not getattr(current, "cover_rejected", None)
+                and self._cover_key(current) == key
+                and (
+                    source == self.selection.display_source
+                    or source in self.rotation.sources
+                )
+            )
+
+        try:
+            if not is_current() or not await async_recheck_source_image(
+                self.hass, state, is_current
+            ):
+                return
+        except Exception:
+            return  # The first cover stays; its fetch reports its own errors.
+        self._cover_revisions[source] = self.cover_revision(state) + 1
+        for listener in tuple(self._listeners):
+            listener()
 
     @callback
     def start_rotation(self) -> None:
@@ -340,7 +480,7 @@ class EntryRuntime:
         registry = er.async_get(self.hass)
         missing = [
             sid
-            for sid in tracked_entities(self.slots)
+            for sid in self._configured_entities()
             if self.hass.states.get(sid) is None and registry.async_get(sid) is None
         ]
         if missing:
@@ -361,6 +501,12 @@ class EntryRuntime:
     def stop(self) -> None:
         if self._icon_task is not None:
             self._icon_task.cancel()
+        for cancel in self._recheck_cancels.values():
+            cancel()
+        self._recheck_cancels.clear()
+        for task in self._recheck_tasks.values():
+            task.cancel()
+        self._recheck_tasks.clear()
         self.stop_rotation()
         for cancel in self._unsubs:
             cancel()

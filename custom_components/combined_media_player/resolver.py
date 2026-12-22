@@ -14,6 +14,95 @@ class SourceState(Protocol):
     def attributes(self) -> Mapping[str, Any] | None: ...
 
 
+ACTIVE_STATES = frozenset({"playing", "buffering", "paused"})
+
+# The clean source alone describes the media, even where it reports nothing.
+CLEAN_KEYS = frozenset(
+    {
+        "app_id",
+        "app_name",
+        "media_artist",
+        "media_channel",
+        "media_content_id",
+        "media_duration",
+        "media_episode",
+        "media_season",
+        "media_series_title",
+        "media_title",
+    }
+)
+
+
+CLEAN_APP_KEYS = ("app_id", "app_name")
+
+
+class CleanView(NamedTuple):
+    """One slot as its clean source describes it, under the original's ID.
+
+    entity_picture belongs to the original or is the last one that matched this
+    content. With a rejection it may only be used to look up a cached cover.
+    """
+
+    entity_id: str
+    state: str
+    attributes: Mapping[str, Any]
+    cover_rejected: str | None = None
+
+
+def _same(value: Any) -> str | None:
+    return " ".join(str(value).split()).casefold() or None if value else None
+
+
+def cover_rejection(original: SourceState | None, clean: SourceState) -> str | None:
+    """Explain why the original's picture does not belong to the clean media."""
+    wanted = clean.attributes or {}
+    if wanted.get("held"):
+        return "held"
+    if original is None or original.state in {"unavailable", "unknown", "off"}:
+        return "original_inactive"
+    actual = original.attributes or {}
+    key = next(
+        (key for key in CLEAN_APP_KEYS if wanted.get(key) and actual.get(key)),
+        None,
+    )
+    if key is None:
+        # No app on both sides is no contradiction; an app on one side is.
+        if any(side.get(key) for side in (wanted, actual) for key in CLEAN_APP_KEYS):
+            return "app_unknown"
+    elif _same(wanted[key]) != _same(actual[key]):
+        return "app_mismatch"
+    # An ID found elsewhere, such as in a viewing history, is not comparable.
+    if wanted.get("title_source") in {None, "app"}:
+        ids = [_same(side.get("media_content_id")) for side in (wanted, actual)]
+        if all(ids) and ids[0] != ids[1]:
+            return "content_mismatch"
+    return None
+
+
+def clean_view(
+    source: str, original: Any, clean: Any, picture: str | None = None
+) -> Any:
+    """Combine both players; without a usable clean source the original counts."""
+    if clean is None or clean.state == "unavailable":
+        return original
+    rejected = cover_rejection(original, clean)
+    attributes = {
+        key: value
+        for key, value in ((original.attributes or {}) if original else {}).items()
+        if key not in CLEAN_KEYS
+        and (rejected is None or not key.startswith(("media_", "entity_picture")))
+    }
+    reported = clean.attributes or {}
+    attributes.update(
+        (key, reported[key])
+        for key in (*CLEAN_KEYS, "media_content_type")
+        if reported.get(key) is not None
+    )
+    if rejected and picture:
+        attributes["entity_picture"] = picture
+    return CleanView(source, clean.state, attributes, rejected)
+
+
 class Resolution(NamedTuple):
     display_source: str | None
     control_target: str | None
@@ -41,9 +130,14 @@ def _secondary_source(
 def resolve(
     slots: Sequence[tuple[str, str | None]],
     states: Mapping[str, SourceState],
+    control_states: Mapping[str, SourceState] | None = None,
 ) -> Resolution:
-    """Resolve a snapshot; slot order breaks ties within an activity tier."""
+    """Resolve a snapshot; slot order breaks ties within an activity tier.
+
+    Control targets are real devices, so control_states never holds clean views.
+    """
     values = {entity_id: state.state for entity_id, state in states.items()}
+    controls = states if control_states is None else control_states
     active = tuple(
         dict.fromkeys(
             source
@@ -69,7 +163,9 @@ def resolve(
         source, control = control_slot
         target = (
             control
-            if control and values.get(control) not in {None, "unavailable", "unknown"}
+            if control
+            and control in controls
+            and controls[control].state not in {"unavailable", "unknown"}
             else source
         )
     cmp_state = (
@@ -122,13 +218,14 @@ def resolve_with_hold(
     now: float,
     hold_seconds: float,
     previous_attributes: Mapping[str, Any] | None = None,
+    control_states: Mapping[str, SourceState] | None = None,
 ) -> HeldResolution:
     """Hold a lost display winner, unless a higher-priority source plays.
 
     All times use the same monotonic clock. The caller keeps the last active
     media attributes and schedules a reevaluation at failed_at + hold_seconds.
     """
-    current = resolve(slots, states)
+    current = resolve(slots, states, control_states)
     source = previous.display_source if previous else None
     order = [slot[0] for slot in slots]
     state = states.get(source) if source else None
@@ -157,7 +254,7 @@ def resolve_with_hold(
         else (state.attributes if state else None),
     )
     held_slot = next(slot for slot in slots if slot[0] == source)
-    held = resolve([held_slot], held_states)
+    held = resolve([held_slot], held_states, control_states)
     others = tuple(
         dict.fromkeys(
             sid
