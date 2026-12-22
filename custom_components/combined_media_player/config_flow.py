@@ -115,6 +115,9 @@ async def _control_schema(flow, sources: list[str], settings: dict) -> vol.Schem
     prefix = f"component.{DOMAIN}.config.step.controls.data."
     labels = {
         "control": translations.get(prefix + "control", "Control via (optional)"),
+        "clean_source": translations.get(
+            prefix + "clean_source", "Clean source (optional)"
+        ),
         "display_seconds": translations.get(
             prefix + "display_seconds", "Display duration (seconds)"
         ),
@@ -137,20 +140,23 @@ async def _control_schema(flow, sources: list[str], settings: dict) -> vol.Schem
                 selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="media_player")
                 )
-                if setting == "control"
+                if setting != "display_seconds"
                 else _duration_selector()
             )
     return vol.Schema(fields)
 
 
 def _submitted_slots(flow, sources, user_input):
-    controls, durations = {}, {}
+    controls, durations, clean_sources = {}, {}, {}
     for source in sources:
         controls[source] = user_input.get(flow._source_fields[(source, "control")])
         durations[source] = user_input.get(
             flow._source_fields[(source, "display_seconds")]
         )
-    return make_slots(sources, controls, durations)
+        clean_sources[source] = user_input.get(
+            flow._source_fields[(source, "clean_source")]
+        )
+    return make_slots(sources, controls, durations, clean_sources)
 
 
 def _source_description(hass, sources: list[str]) -> dict[str, str]:

@@ -198,7 +198,7 @@ class CombinedMediaPlayer(MediaPlayerEntity):
                 self._runtime.rotation.sources,
                 shown.entity_id if shown else None,
                 {
-                    source: self.hass.states.get(source)
+                    source: self._runtime.state_for(source)
                     for source in self._runtime.rotation.sources
                 },
             )
@@ -314,6 +314,8 @@ class CombinedMediaPlayer(MediaPlayerEntity):
                 [
                     cover_content_key(state),
                     state.attributes.get("entity_picture"),
+                    bool(getattr(state, "cover_rejected", None)),
+                    self._runtime.cover_revision(state),
                 ]
                 if state
                 else None
@@ -372,7 +374,9 @@ class CombinedMediaPlayer(MediaPlayerEntity):
                 self._runtime.record_cover(shown, "app_icon", icon.slug)
                 return icon.data, "image/png"
             self._runtime.record_cover(shown, None)
-            if self._resolve().display_source is None:
+            if self._resolve().display_source is None or getattr(
+                shown, "cover_rejected", None
+            ):
                 return None, None
 
         registry = async_get_entity_registry(self.hass)

@@ -14,6 +14,7 @@ A Home Assistant custom integration that merges multiple media players into a si
 - **Cover art image entity** – dedicated `image` entity for use in dashboards and automations
 - **Cached cover art** – HA's media proxy uses the existing validated image fetching and shared cache
 - **Per-slot controls** – forward commands and control attributes to the slot's optional control device, or its source
+- **Clean source per slot** – take status and titles from a corrected entity of the same device, so stale sessions and covers do not appear
 - **State model** – `playing`, `paused`, `idle`, `off`; always available
 - **Device grouping** – media player and image entity are grouped under a single device in HA
 - **UI-only setup** – no YAML required, fully configured via the UI
@@ -66,6 +67,19 @@ Without a display winner, controls use the first on/idle source's slot. If all s
 
 Media browsing keeps its existing delegation order: display winner, selected control target, then any configured source or control with `BROWSE_MEDIA`. That capability remains exposed even when no display source is playing.
 
+## Clean source / Bereinigte Quelle
+
+Some devices report a stale session of another app, for example an Apple TV in its menu. Each slot has an optional **Clean source** (German: **Bereinigte Quelle (optional)**): a `media_player` that describes the same device without such ghosts, such as the Apple TV entity of [Title Resolver](https://github.com/Levtos/title_resolver) 0.6.2 or later. Keep the original device as the **Source**. The entity IDs shown by CMP stay those of the original.
+
+| From the clean source | From the original |
+| --- | --- |
+| Status, title, series, season, episode, artist, channel, app, duration, content ID | Picture, position, volume and all other attributes; commands, unless **Control via** is set |
+
+- **Not active:** if the clean source reports `idle`, `off` or `unknown`, the slot is not active even if the original reports `paused`. The global hold time still applies.
+- **Fallback:** if the clean entity is missing or `unavailable`, the original counts, as without this setting.
+- **Picture:** the original's picture and position are used only if both report the same app and, when both report a content ID from the app, the same ID. An ID is not compared if the clean source sets `title_source` to something other than `app`. While the clean source reports `held: true`, no new picture is fetched.
+- **Refused picture:** CMP shows the last matching cover of the same content from its cache, then the app icon, then no cover. It never shows another app's picture for this slot.
+
 ## App icon fallback
 
 With `show_app_icon_fallback` enabled (default **true**, including existing entries), the shown source uses this chain: **validated real source cover → local app icon → previous fallback behavior**. The dedicated `image.<name>_cover` follows only the main display winner; its last known good real cover for that same source also beats an icon. Icons do not enter the real-cover cache or affect priority, hold, rotation timing or title deduplication.
@@ -93,6 +107,8 @@ On a cache miss CMP tries the native source entity, then its picture URL. It res
 **Cache startup (1.11.2):** the image platform subscribes immediately and warms the shared cache as a background task. Only index metadata is loaded before serving requests. Existing image files are audited in the background, one file at a time, so a large old cache cannot block platform setup or queue current cover requests behind a full audit. Every requested cache result is still validated before use. The audit evicts invalid/expired entries while preserving newer or in-progress writes; it is cancelled on HA shutdown. Provider HTTP errors remain independent: a cache cannot supply a never-downloaded cover when the external server fails.
 
 The cover image entity can retain the last good image during a brief gap for the **same display source and media**. During the optional hold time it uses the last active source snapshot. A source or media change, or loss of the display winner after the hold expires, clears that fallback. A lower-priority source's image is never substituted for the winner. In-flight responses for earlier media are discarded.
+
+**Recheck after a media change (1.13.0):** a device can still serve the previous picture right after a title change. Three seconds after the last change, CMP fetches the cover of each displayed or rotating source once more, bypassing the cache. A different picture replaces the first one in the output and the cache. The result is discarded if the media or picture URL changes meanwhile. There is one recheck per change and no polling. The first state after a start does not count as a change.
 
 ### Cover rotation and second line (1.10.0 decision)
 
@@ -131,13 +147,13 @@ The `image` entity is useful in dashboards (Picture card) and automations where 
 
 Both entities expose an `active_source` attribute with the `entity_id` of the currently winning source.
 
-The cover entity also retains `active_source_name`. The player exposes `control_target`, ordered `slots` (`source`, optional `control` and `display_seconds`), `other_active_sources`, `secondary_source`, `override` and `hold_active`. Player and active-source sensor also expose `rotation_sources` (ordered list), `shown_source` (current cover source) and `next_switch_at` (UTC ISO timestamp or null). Diagnostics include the same rotation fields. The source sensor retains `active_source_name`; HA reserves `friendly_name` for the sensor's own translated name.
+The cover entity also retains `active_source_name`. The player exposes `control_target`, ordered `slots` (`source`, optional `control`, `display_seconds` and `clean_source`), `other_active_sources`, `secondary_source`, `override` and `hold_active`. Player and active-source sensor also expose `rotation_sources` (ordered list), `shown_source` (current cover source) and `next_switch_at` (UTC ISO timestamp or null). Diagnostics include the same rotation fields. The source sensor retains `active_source_name`; HA reserves `friendly_name` for the sensor's own translated name.
 
 ## Repairs and diagnostics
 
-Two minutes after HA has fully started, the integration checks configured sources and control targets. A Repair notice lists only IDs that have neither a state nor an entity registry entry. Unavailable entities or entities still registered do not trigger it. State/registry updates remove the notice automatically once all configured IDs exist again. Reloading options removes obsolete notices and starts a new delayed check.
+Two minutes after HA has fully started, the integration checks configured sources, control targets and clean sources. A Repair notice lists only IDs that have neither a state nor an entity registry entry. Unavailable entities or entities still registered do not trigger it. State/registry updates remove the notice automatically once all configured IDs exist again. Reloading options removes obsolete notices and starts a new delayed check.
 
-The integration's diagnostics download includes effective options, current resolution/rotation, per-source duration, and per-slot state, media type and picture-presence indicators. Each slot reports `last_fetch`, plus `fetches_by_route` with the most recent cache, native entity and URL attempts. Look for status, safe reason, UTC timestamp, MIME type and, for HTTP, status code, redirect count and the type of base URL selected. Attempts on different routes can have different timestamps. Control entities have equivalent fields. Picture URL values are always `**REDACTED**`; names, unknown options and non-enum values are also redacted. Tokens, media titles and content URLs are not exported.
+The integration's diagnostics download includes effective options, current resolution/rotation, per-source duration, and per-slot state, media type and picture-presence indicators. Each slot reports `last_fetch`, plus `fetches_by_route` with the most recent cache, native entity and URL attempts. Look for status, safe reason, UTC timestamp, MIME type and, for HTTP, status code, redirect count and the type of base URL selected. Attempts on different routes can have different timestamps. Control entities have equivalent fields. `clean_source_used` tells whether the clean source counts right now, `cover_rejected` why the original's picture is currently refused (`held`, `app_mismatch`, `app_unknown`, `content_mismatch`, `original_inactive`), and `last_cover_rejection` holds the last reason with its time. Picture URL values are always `**REDACTED**`; names, unknown options and non-enum values are also redacted. Tokens, media titles and content URLs are not exported.
 
 ## Installation
 
@@ -156,14 +172,14 @@ Copy the `custom_components/combined_media_player` folder into your `config/cust
 1. **Settings → Devices & Services → Add Integration → Combined Media Player**
 2. Enter a name (e.g. "Living Room")
 3. Select **Sources** and drag them into priority order; the top source has the highest priority. Set the global options, then continue
-4. In **Per-source settings**, optionally set **Control via** and **Display duration (seconds)** for each source. Every field includes the source's name and entity ID. Empty control = self-control; empty duration = global interval
+4. In **Per-source settings**, optionally set **Control via**, **Clean source** and **Display duration (seconds)** for each source. Every field includes the source's name and entity ID. Empty control = self-control; empty clean source = off; empty duration = global interval
 5. Save – `media_player.<name>` and `image.<name>_cover` appear
 
 Sources, their order and the name can be changed at any time under **Options** of the integration.
 
-Setup and options use the same two steps and require at least one source. There is no fixed source-count limit. Duplicate sources keep their first occurrence. Controls and durations are prefilled by source entity ID, so dragging a source keeps both settings attached. Clearing a field removes its override. Renaming and other changes are saved only after the second step is submitted.
+Setup and options use the same two steps and require at least one source. There is no fixed source-count limit. Duplicate sources keep their first occurrence. Controls, clean sources and durations are prefilled by source entity ID, so dragging a source keeps its settings attached. Clearing a field removes its override. Renaming and other changes are saved only after the second step is submitted.
 
-The stored `options["slots"]` list remains source-bound: `{"source": "media_player.example", "control": null, "display_seconds": 45}`. A missing `display_seconds` inherits the global interval and needs no data migration. Both source and control entities remain monitored. Entry minor migration 2.1→2.2 only removes `show_secondary` silently; names, IDs and unique IDs remain intact.
+The stored `options["slots"]` list remains source-bound: `{"source": "media_player.example", "control": null, "display_seconds": 45}`. A missing `display_seconds` inherits the global interval; a missing `clean_source` means none. Neither needs a data migration. Both source and control entities remain monitored. Entry minor migration 2.1→2.2 only removes `show_secondary` silently; names, IDs and unique IDs remain intact.
 
 ### Upgrade to 1.7.0
 

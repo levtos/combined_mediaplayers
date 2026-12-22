@@ -24,9 +24,10 @@
       },
       "controls": {
         "title": "Per-source settings",
-        "description": "Each field names its source and entity ID. Control via: empty = source itself. Display duration: 5–600 seconds, empty = global switch interval. Both values follow the source when reordered.\n\nSources in priority order:\n{sources}",
+        "description": "Each field names its source and entity ID. Control via: empty = source itself. Clean source: a player that reports the same device without false titles, for example from Title Resolver; it provides status, title and app, empty = off. Display duration: 5–600 seconds, empty = global switch interval. All values follow the source when reordered.\n\nSources in priority order:\n{sources}",
         "data": {
           "control": "Control via (optional)",
+          "clean_source": "Clean source (optional)",
           "display_seconds": "Display duration (seconds)"
         }
       }
@@ -64,9 +65,10 @@
       },
       "controls": {
         "title": "Per-source settings",
-        "description": "Each field names its source and entity ID. Control via: empty = source itself. Display duration: 5–600 seconds, empty = global switch interval. Both values follow the source when reordered.\n\nSources in priority order:\n{sources}",
+        "description": "Each field names its source and entity ID. Control via: empty = source itself. Clean source: a player that reports the same device without false titles, for example from Title Resolver; it provides status, title and app, empty = off. Display duration: 5–600 seconds, empty = global switch interval. All values follow the source when reordered.\n\nSources in priority order:\n{sources}",
         "data": {
           "control": "Control via (optional)",
+          "clean_source": "Clean source (optional)",
           "display_seconds": "Display duration (seconds)"
         }
       }
@@ -97,7 +99,7 @@
   "issues": {
     "missing_entities": {
       "title": "Configured media entity is missing",
-      "description": "These sources or control targets have neither a current state nor an entity registry entry: {entities}. Check the slots in integration options or restore the missing integration. The notice clears automatically when the entities exist again. Checking starts two minutes after Home Assistant has fully started."
+      "description": "These sources, control targets or clean sources have neither a current state nor an entity registry entry: {entities}. Check the slots in integration options or restore the missing integration. The notice clears automatically when the entities exist again. Checking starts two minutes after Home Assistant has fully started."
     }
   }
 }

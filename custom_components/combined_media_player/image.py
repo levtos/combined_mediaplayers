@@ -535,7 +535,38 @@ async def async_fetch_source_image(
 ) -> tuple[bytes, str] | None:
     """Shared cache/entity/URL fetch for main and secondary images."""
     cache = await async_get_cover_cache(hass)
+    fetchers, report = _source_fetchers(hass, state)
+    return await fetch_validated_image(
+        cache,
+        _image_cache_key(state),
+        fetchers,
+        hass.async_add_executor_job,
+        is_current,
+        report,
+    )
+
+
+async def async_recheck_source_image(
+    hass: HomeAssistant,
+    state: State,
+    is_current: Callable[[], bool],
+) -> bool:
+    """Fetch past the cache once; return whether another cover replaced it."""
+    fetchers, report = _source_fetchers(hass, state)
+    cache = await async_get_cover_cache(hass)
+    image = await fetch_validated_image(
+        cache, None, fetchers, hass.async_add_executor_job, is_current, report
+    )
     key = _image_cache_key(state)
+    if image is None or (key and await cache.get(key) == image) or not is_current():
+        return False
+    if key:
+        await cache.put(key, *image)
+    return is_current()
+
+
+def _source_fetchers(hass: HomeAssistant, state: State) -> tuple[list, Callable]:
+    """Return the network routes; a picture of other media has none."""
     source = state.entity_id
     url = state.attributes.get(ATTR_ENTITY_PICTURE)
     apple_tv_proxy = False
@@ -551,19 +582,14 @@ async def async_fetch_source_image(
         if route == "cache" or reason is not None:
             _record_fetch_status(hass, source, route, reason)
 
+    if getattr(state, "cover_rejected", None):
+        return [], report
     fetchers = [("entity", lambda: _async_entity_image(hass, source, apple_tv_proxy))]
     if isinstance(url, str) and url:
         fetchers.append(
             ("url", lambda: _async_fetch_url(hass, url, source, apple_tv_proxy))
         )
-    return await fetch_validated_image(
-        cache,
-        key,
-        fetchers,
-        hass.async_add_executor_job,
-        is_current,
-        report,
-    )
+    return fetchers, report
 
 
 # ---------------------------------------------------------------------------
@@ -627,6 +653,8 @@ class CombinedCoverImage(ImageEntity):
                 active.attributes.get(ATTR_ENTITY_PICTURE),
                 self._runtime.selection.display_source,
                 icon.fingerprint if icon else None,
+                bool(getattr(active, "cover_rejected", None)),
+                self._runtime.cover_revision(active),
             ]
         )
 

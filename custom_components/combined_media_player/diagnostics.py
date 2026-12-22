@@ -113,6 +113,17 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
             "entity_picture": REDACTED if picture else None,
         }
 
+    def clean_info(source):
+        clean = runtime.clean_sources.get(source)
+        view = runtime.state_for(source)
+        return {
+            "clean_source": _entity(clean),
+            "clean_source_state": state_info(clean),
+            "clean_source_used": hasattr(view, "cover_rejected"),
+            "cover_rejected": getattr(view, "cover_rejected", None),
+            "last_cover_rejection": runtime.cover_rejections.get(source),
+        }
+
     # Unknown options are redacted, not copied through from arbitrary entry data.
     options = {key: REDACTED for key in entry.options}
     options[CONF_NAME] = REDACTED
@@ -120,6 +131,7 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
         {
             "source": _entity(slot["source"]),
             "control": _entity(slot.get("control")),
+            "clean_source": _entity(slot.get("clean_source")),
             "display_seconds": _duration(slot.get("display_seconds")),
         }
         for slot in runtime.slot_settings
@@ -163,6 +175,7 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
                 "control": _entity(control),
                 "source_state": state_info(source),
                 "control_state": state_info(control),
+                **clean_info(source),
                 "last_fetch": last_fetch(source),
                 "fetches_by_route": fetches_by_route(source),
                 "control_last_fetch": last_fetch(control),
