@@ -158,7 +158,8 @@ class EntryRuntime:
         if not isinstance(view, CleanView):
             return
         if view.cover_rejected is None:
-            if picture := view.attributes.get("entity_picture"):
+            picture = view.attributes.get("entity_picture")
+            if picture and picture != view.clean_picture:
                 self._matched_pictures[source] = (cover_content_key(view), picture)
         elif view.state in ACTIVE_STATES and (
             self.cover_rejections.get(source, {}).get("reason") != view.cover_rejected
@@ -283,6 +284,7 @@ class EntryRuntime:
             return None
         return (
             state.attributes.get("entity_picture"),
+            getattr(state, "clean_picture", None),
             cover_content_key(state),
         )
 
