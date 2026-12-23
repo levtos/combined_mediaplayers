@@ -41,12 +41,16 @@ class CleanView(NamedTuple):
 
     entity_picture belongs to the original or is the last one that matched this
     content. With a rejection it may only be used to look up a cached cover.
+    Without either it is clean_picture, which always belongs to this content and
+    may be fetched from clean_source whenever the original has no cover.
     """
 
     entity_id: str
     state: str
     attributes: Mapping[str, Any]
     cover_rejected: str | None = None
+    clean_source: str | None = None
+    clean_picture: str | None = None
 
 
 def _same(value: Any) -> str | None:
@@ -100,7 +104,12 @@ def clean_view(
     )
     if rejected and picture:
         attributes["entity_picture"] = picture
-    return CleanView(source, clean.state, attributes, rejected)
+    clean_picture = reported.get("entity_picture") or None
+    if clean_picture and not attributes.get("entity_picture"):
+        attributes["entity_picture"] = clean_picture
+    return CleanView(
+        source, clean.state, attributes, rejected, clean.entity_id, clean_picture
+    )
 
 
 class Resolution(NamedTuple):

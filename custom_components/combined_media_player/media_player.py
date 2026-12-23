@@ -315,6 +315,7 @@ class CombinedMediaPlayer(MediaPlayerEntity):
                     cover_content_key(state),
                     state.attributes.get("entity_picture"),
                     bool(getattr(state, "cover_rejected", None)),
+                    getattr(state, "clean_picture", None),
                     self._runtime.cover_revision(state),
                 ]
                 if state

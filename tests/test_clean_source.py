@@ -566,3 +566,105 @@ def test_diagnostics_explain_the_clean_source_without_private_data(house):
         assert not result["slots"][0]["clean_source_used"]
 
     asyncio.run(scenario())
+
+
+POSTER = {"entity_picture": f"/api/media_player_proxy/{CLEAN}?cache=poster"}
+
+
+def test_poster_of_the_clean_source_fills_a_missing_cover(house):
+    async def scenario():
+        h = house()
+        h.images[CLEAN] = GREEN
+        await h.report((TV, app("B")), (CLEAN, app("B", "Zwei")))
+        # The title is there first, the poster follows a little later.
+        assert await h.shown() == ICONS["app_b"]
+        before = h.player.media_image_hash, h.cover._request_fingerprint()
+        h.fetches.clear()
+        await h.report((CLEAN, app("B", "Zwei", **POSTER)))
+        assert h.player.media_image_hash != before[0]
+        assert h.cover._request_fingerprint() != before[1]
+        assert await h.shown() == GREEN
+        assert h.runtime.cover_attributes["cover_origin"] == "source"
+        # The original has no picture, so nothing is asked of it.
+        assert h.fetches == [CLEAN]
+        await h.wait(10)
+        assert await h.shown() == GREEN
+        assert h.fetches == [CLEAN]
+        # A new title without a poster never keeps the old one.
+        await h.report((CLEAN, app("B", "Drei")))
+        assert await h.shown() == ICONS["app_b"]
+
+    asyncio.run(scenario())
+
+
+def test_picture_of_the_original_wins_and_a_failed_one_is_replaced_for_now(house):
+    async def scenario():
+        h = house()
+        h.images[CLEAN] = GREEN
+        await h.play("B", "Zwei", RED, **POSTER)
+        assert await h.shown() == RED
+        assert CLEAN not in h.fetches
+        # The original offers a picture that cannot be loaded.
+        h.images[TV] = None
+        await h.report(
+            (TV, app("B", "Drei", entity_picture="broken:")), (CLEAN, app("B", "Drei"))
+        )
+        assert await h.shown() == ICONS["app_b"]
+        before = h.player.media_image_hash, h.cover._request_fingerprint()
+        await h.report((CLEAN, app("B", "Drei", **POSTER)))
+        assert h.player.media_image_hash != before[0]
+        assert h.cover._request_fingerprint() != before[1]
+        assert await h.shown() == GREEN
+        # The poster is cached on its own and gives way to the original's cover.
+        h.images[TV] = BLUE
+        assert await h.shown() == BLUE
+
+    asyncio.run(scenario())
+
+
+def test_ghost_keeps_the_last_cover_before_it_uses_the_poster(house):
+    async def scenario():
+        h = house()
+        h.images[CLEAN] = GREEN
+        await h.play("B", "Zwei", BLUE, **POSTER)
+        assert await h.shown() == BLUE
+        await h.ghost("A", "Eins", RED)
+        await h.report((CLEAN, app("B", "Zwei", "paused", held=True, **POSTER)))
+        assert await h.shown() == BLUE
+        # Without a cover from before, the poster belongs to the held title.
+        h.runtime._matched_pictures.clear()
+        h.cache._mem.clear()
+        h.cover._last_image = None
+        h.fetches.clear()
+        h.runtime.refresh()
+        assert await h.shown() == GREEN
+        assert h.fetches == [CLEAN]
+
+    asyncio.run(scenario())
+
+
+def test_ghost_after_a_poster_keeps_the_poster(house):
+    async def scenario():
+        h = house()
+        h.images[CLEAN] = GREEN
+        await h.report((TV, app("B")), (CLEAN, app("B", "Zwei", **POSTER)))
+        assert await h.shown() == GREEN
+        await h.ghost("A", "Eins", RED)
+        assert await h.shown() == GREEN
+        await h.report((CLEAN, app("B", "Zwei", "paused", held=True, **POSTER)))
+        assert await h.shown() == GREEN
+        assert TV not in h.fetches
+        assert not h.runtime._matched_pictures
+
+    asyncio.run(scenario())
+
+
+def test_broken_poster_falls_back_to_the_icon(house):
+    async def scenario():
+        h = house()
+        h.images[CLEAN] = b"kaputt"
+        await h.report((TV, app("B")), (CLEAN, app("B", "Zwei", **POSTER)))
+        assert await h.shown() == ICONS["app_b"]
+        assert h.cache._mem == {}
+
+    asyncio.run(scenario())

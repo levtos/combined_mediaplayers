@@ -73,12 +73,13 @@ Some devices report a stale session of another app, for example an Apple TV in i
 
 | From the clean source | From the original |
 | --- | --- |
-| Status, title, series, season, episode, artist, channel, app, duration, content ID | Picture, position, volume and all other attributes; commands, unless **Control via** is set |
+| Status, title, series, season, episode, artist, channel, app, duration, content ID | Picture if it has one, position, volume and all other attributes; commands, unless **Control via** is set |
 
 - **Not active:** if the clean source reports `idle`, `off` or `unknown`, the slot is not active even if the original reports `paused`. The global hold time still applies.
 - **Fallback:** if the clean entity is missing or `unavailable`, the original counts, as without this setting.
-- **Picture:** the original's picture and position are used only if both report the same app and, when both report a content ID from the app, the same ID. An ID is not compared if the clean source sets `title_source` to something other than `app`. While the clean source reports `held: true`, no new picture is fetched.
-- **Refused picture:** CMP shows the last matching cover of the same content from its cache, then the app icon, then no cover. It never shows another app's picture for this slot.
+- **Picture:** the original's picture and position are used only if both report the same app and, when both report a content ID from the app, the same ID. An ID is not compared if the clean source sets `title_source` to something other than `app`. While the clean source reports `held: true`, no new picture is fetched from the original.
+- **Picture of the clean source (1.14.0):** if the original has no picture or it cannot be loaded, CMP shows the picture of the clean source. Title Resolver 0.7.0 or later provides posters for Netflix. This cover is cached on its own and gives way as soon as the original delivers one.
+- **Refused picture:** CMP shows the last matching cover of the same content from its cache, then the picture of the clean source, then the app icon, then no cover. It never shows another app's picture for this slot.
 
 ## App icon fallback
 

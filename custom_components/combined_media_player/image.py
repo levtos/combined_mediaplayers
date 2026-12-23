@@ -381,9 +381,8 @@ class _CoverCache:
                 pass
 
 
-def _image_cache_key(state: State) -> str | None:
+def _image_cache_key(state: State, picture: Any) -> str | None:
     """Scope artwork even when a provider reuses a URL across titles."""
-    picture = state.attributes.get(ATTR_ENTITY_PICTURE)
     if not isinstance(picture, str) or not picture:
         return None
     content = json.dumps(cover_content_key(state))
@@ -536,13 +535,26 @@ async def async_fetch_source_image(
     """Shared cache/entity/URL fetch for main and secondary images."""
     cache = await async_get_cover_cache(hass)
     fetchers, report = _source_fetchers(hass, state)
-    return await fetch_validated_image(
+    image = await fetch_validated_image(
         cache,
-        _image_cache_key(state),
+        _image_cache_key(state, state.attributes.get(ATTR_ENTITY_PICTURE)),
         fetchers,
         hass.async_add_executor_job,
         is_current,
         report,
+    )
+    picture = getattr(state, "clean_picture", None)
+    if image is not None or not picture:
+        return image
+    # Its own cache key keeps this cover from replacing a later original one.
+    clean = state.clean_source
+    return await fetch_validated_image(
+        cache,
+        _image_cache_key(state, picture),
+        [("entity", lambda: _async_entity_image(hass, clean, False))],
+        hass.async_add_executor_job,
+        is_current,
+        _fetch_reporter(hass, clean),
     )
 
 
@@ -557,7 +569,7 @@ async def async_recheck_source_image(
     image = await fetch_validated_image(
         cache, None, fetchers, hass.async_add_executor_job, is_current, report
     )
-    key = _image_cache_key(state)
+    key = _image_cache_key(state, state.attributes.get(ATTR_ENTITY_PICTURE))
     if image is None or (key and await cache.get(key) == image) or not is_current():
         return False
     if key:
@@ -565,8 +577,17 @@ async def async_recheck_source_image(
     return is_current()
 
 
+def _fetch_reporter(hass: HomeAssistant, source: str) -> Callable:
+    def report(route, reason):
+        # Network routes report their own transport and validation details.
+        if route == "cache" or reason is not None:
+            _record_fetch_status(hass, source, route, reason)
+
+    return report
+
+
 def _source_fetchers(hass: HomeAssistant, state: State) -> tuple[list, Callable]:
-    """Return the network routes; a picture of other media has none."""
+    """Return the original's network routes; without a usable picture none."""
     source = state.entity_id
     url = state.attributes.get(ATTR_ENTITY_PICTURE)
     apple_tv_proxy = False
@@ -577,12 +598,11 @@ def _source_fetchers(hass: HomeAssistant, state: State) -> tuple[list, Callable]
         entry = async_get_entity_registry(hass).async_get(source)
         apple_tv_proxy = entry is not None and entry.platform == "apple_tv"
 
-    def report(route, reason):
-        # Network routes report their own transport and validation details.
-        if route == "cache" or reason is not None:
-            _record_fetch_status(hass, source, route, reason)
-
-    if getattr(state, "cover_rejected", None):
+    report = _fetch_reporter(hass, source)
+    clean_picture = getattr(state, "clean_picture", None)
+    if getattr(state, "cover_rejected", None) or (
+        clean_picture and url == clean_picture
+    ):
         return [], report
     fetchers = [("entity", lambda: _async_entity_image(hass, source, apple_tv_proxy))]
     if isinstance(url, str) and url:
@@ -654,6 +674,7 @@ class CombinedCoverImage(ImageEntity):
                 self._runtime.selection.display_source,
                 icon.fingerprint if icon else None,
                 bool(getattr(active, "cover_rejected", None)),
+                getattr(active, "clean_picture", None),
                 self._runtime.cover_revision(active),
             ]
         )

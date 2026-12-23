@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.14.0 (2026-12-23)
+
+- Hat das Original kein Cover, zeigt CMP jetzt das Bild der bereinigten Quelle. Zusammen mit Title Resolver ab 0.7.0 erscheint so bei Netflix auf dem Apple TV ein Poster.
+- Ein passendes Bild des Originals hat weiter Vorrang. Danach kommen das Bild der bereinigten Quelle, das App-Symbol und zuletzt kein Cover.
+- Lässt sich das Bild des Originals nicht laden, springt ebenfalls die bereinigte Quelle ein.
+- Es gibt keine neue Einstellung. Ohne bereinigte Quelle ändert sich nichts.
+
 ## 1.13.0 (2026-12-22)
 
 - Neu je Quelle: **Bereinigte Quelle (optional)**. Trägst du beim Apple TV die Apple-TV-Entität aus Title Resolver ab 0.6.2 ein, zeigt CMP im Menü oder nach dem Verlassen einer App keinen alten Titel und kein altes Cover mehr.
